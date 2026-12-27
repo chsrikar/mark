@@ -1,0 +1,20 @@
+{
+  "status": "built_on_drive",
+  "drive_path": "MyDrive/mark/data/full_100m",
+  "existing_corpus_dir": "MyDrive/M1_Training/raw_pretrain_v2",
+  "tokens_kept": 100000801,
+  "vocab_size": 16384,
+  "dtype": "uint16",
+  "bos_id": 2,
+  "eos_id": 3,
+  "git_data_files_committed": false,
+  "training_loop_requirement": "The .bin files are written source by source; Phase 3 dataloader MUST sample random windows uniformly across the whole file (do not iterate sequentially without shuffling).",
+  "detailed_breakdown": {
+    "source_manifest_note": "Full per-source counts, split_tokens, removal counts, license counts, and runtime live in Drive mark/data/full_100m/full_manifest.json. Paste or copy that manifest JSON here to fill the fields below.",
+    "split_tokens": null,
+    "per_source_counts": null,
+    "overall_counts": null,
+    "license_counts": null,
+    "runtime_seconds": null
+  }
+}

@@ -64,7 +64,7 @@ Your prompt (no task label!)
 | Phase | Dates | What It Covers | Status |
 | --- | --- | --- | --- |
 | **Phase 1** | 27–30 Dec | Repo, config, model architecture, tokenizer verification, unit tests | **Done** (`9f03029` / `7ce87ff`, 11/11 tests pass, tokenizer check pass) |
-| **Phase 2** | 31 Dec – 10 Jan | Data cleaning, MBPP removal, dedup, Colab 5M-token pilot (then 100M+ full run, task data, router prompts) | **In progress** — 5M-token pilot code pushed (`e35ea98`, 7/7 local tests pass). **Colab pilot not run yet.** |
+| **Phase 2** | 31 Dec – 10 Jan | Data cleaning, MBPP removal, dedup, 100M corpus, task datasets, bug injector, 300 router prompts | **In progress** — **100,000,801-token** full pretraining corpus built in Drive (`mark/data/full_100m`). Task dataset pilots (`write`, `debug`, `analyse`) + 300 router prompts ready for review. |
 | **Phase 3** | 11–17 Jan | Training loop, checkpoint/resume test, tiny-batch overfit, router training | Planned (not started) |
 | **Phase 4** | 18–31 Jan | Pretrain shared + expert 0 (`1 + 8`), generate distilled teacher data (after pretraining) | Planned (not started) |
 | **Phase 5** | 1–21 Feb | Copy expert 0 → experts 1 & 2, fine-tune specialists, run A/B/C/random comparisons | Planned (not started) |
@@ -106,6 +106,13 @@ Your prompt (no task label!)
 
 ### Phase 2 (Pilot Ready) — Collecting & Cleaning Clean Python Training Data
 Your existing pretraining files (`pretrain_train.jsonl`, `pretrain_val.jsonl`, `corpus_manifest.json` on Drive) are too small on their own, so we are expanding to **at least 100M tokens** — starting safely with a **5M-token pilot** first.
+
+### Pretraining Corpus Status (Phase 2A)
+- **Full corpus built on Google Drive:** `MyDrive/mark/data/full_100m` — **`100,000,801` tokens** (recorded in [corpus_full_100m_manifest.json](corpus_full_100m_manifest.json); no data files are committed to Git).
+- **Existing seed corpus path:** fixed in [colab_phase2_pilot.ipynb](colab_phase2_pilot.ipynb) to `M1_Training/raw_pretrain_v2`.
+- **Important note for Phase 3 training:** The `.bin` files are written **source by source**, so the training dataloader **must sample random windows across the whole file** (never read sequentially without shuffling).
+
+> The detailed per-source, split, dedup, license, and runtime breakdown lives in `full_manifest.json` on Drive and is left `null` in [corpus_full_100m_manifest.json](corpus_full_100m_manifest.json) until you share that file.
 
 - **[prepare_corpus.py](prepare_corpus.py)** — A complete streaming data pipeline that:
   1. **Pulls from three sources** (with separate pilot budgets so every source gets tested):
