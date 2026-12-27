@@ -1,0 +1,4 @@
+numpy
+datasets
+tokenizers<1.0
+pyyaml
