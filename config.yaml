@@ -1,0 +1,14 @@
+# Design A: 1 router layer + 3 experts x 8 layers
+# Design B: shared_layers 13, expert_layers 4
+# Design C (dense): shared_layers 25, expert_layers 0
+model:
+  vocab_size: 16384
+  d_model: 1024
+  n_heads: 16
+  n_kv_heads: 4
+  ffn_hidden: 2816
+  max_seq_len: 2048
+  rope_theta: 10000.0
+  shared_layers: 1
+  expert_layers: 8
+  num_experts: 3      # 0=write 1=debug 2=analyse

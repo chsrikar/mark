@@ -1,0 +1,6 @@
+__pycache__/
+.pytest_cache/
+*.pt
+data/
+checkpoints/
+tokenizer.json

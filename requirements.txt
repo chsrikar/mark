@@ -1,0 +1,4 @@
+torch
+tokenizers<1.0
+pyyaml
+pytest
