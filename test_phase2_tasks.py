@@ -141,9 +141,10 @@ def test_task_builders_full_mode_requires_approval_and_docker():
     proc2 = subprocess.run(
         [sys.executable, "build_task_datasets.py", "--mode", "full", "--approved-full-run"],
         capture_output=True, text=True,
+        env={**__import__("os").environ, "MARK_IN_DOCKER": "1"},
     )
     assert proc2.returncode != 0
-    assert "Docker" in (proc2.stdout + proc2.stderr)
+    assert "/.dockerenv" in (proc2.stdout + proc2.stderr) or "Docker" in (proc2.stdout + proc2.stderr)
 
 
 def test_router_train_240_counts_mix_and_no_leaks():
@@ -151,7 +152,7 @@ def test_router_train_240_counts_mix_and_no_leaks():
     assert len(records) == 240
     assert all(r["split"] == "train" for r in records)
     assert all(not brp.FORBIDDEN_LABELS_RE.search(r["prompt"]) for r in records)
-    assert all(r["status"] == "pending_user_review" for r in records)
+    assert all(r["status"] == "reviewed" for r in records)
 
     s = brp.summarize(records, mbpp_n=0, overlaps=0)["per_task"]
     assert s["write"]["with_code"] == 40 and s["write"]["without_code"] == 40
@@ -159,3 +160,4 @@ def test_router_train_240_counts_mix_and_no_leaks():
     assert s["analyse"]["with_code"] == 56 and s["analyse"]["without_code"] == 24
     for t in ("write", "debug", "analyse"):
         assert s[t]["fenced"] > 0 and s[t]["unfenced"] > 0
+        assert 24 <= s[t]["with_question_mark"] <= 32, f"{t}: {s[t]['with_question_mark']} outside 30-40%"

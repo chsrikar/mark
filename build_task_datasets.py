@@ -73,14 +73,14 @@ ANALYSE_TEMPLATES = (
 DOCKER_FULL_RUN_CMD = (
     "docker run --rm --network none --read-only "
     "--tmpfs /tmp:rw,noexec,size=128m --memory 512m --cpus 1 --pids-limit 64 "
-    "--user 65534:65534 -e MARK_IN_DOCKER=1 "
+    "--user 65534:65534 "
     "-v <data_dir>:/data:ro -v <out_dir>:/out python:3.11-slim "
     "python /app/build_task_datasets.py --mode full --approved-full-run --docker-verified"
 )
 
 
 def in_docker_container() -> bool:
-    return os.path.exists("/.dockerenv") or os.environ.get("MARK_IN_DOCKER") == "1"
+    return os.path.exists("/.dockerenv")
 
 
 def format_training_text(prompt: str, answer: str) -> str:
@@ -570,7 +570,7 @@ def main(cli_args=None):
         sys.exit("Refusing --mode full without --approved-full-run. Review the 100/task pilot first.")
     if args.mode == "full" and not (args.docker_verified and in_docker_container()):
         sys.exit(
-            "Refusing --mode full outside Docker (--network none). Run full dataset/debug builds in Docker:\n  "
+            "Refusing --mode full outside Docker (/.dockerenv required, --network none). Run full dataset/debug builds in Docker:\n  "
             + DOCKER_FULL_RUN_CMD
         )
     if args.mode == "pilot" and args.per_task > 200:

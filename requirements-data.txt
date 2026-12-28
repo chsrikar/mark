@@ -2,3 +2,4 @@ numpy
 datasets
 tokenizers<1.0
 pyyaml
+ruff==0.17.8
