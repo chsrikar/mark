@@ -2,12 +2,18 @@
 
 All execution runs through sandbox.run_python_isolated (scrubbed env, temp dir, `-I`, timeout,
 static AST safety screen).
+
+Note on `prompt_has_traceback=False`:
+  We ALWAYS execute the buggy snippet to confirm a real exception & traceback (saved in the
+  record's `traceback` field). For ~20% of records (`no_traceback_prob=0.20`), we intentionally
+  omit that traceback from the *user prompt* so both the router and Expert 1 learn to handle
+  real-world debug requests pasted without an error log.
 """
 import ast
 import random
 import re
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Set, Tuple
 
 from sandbox import is_safe_python_snippet, run_python_isolated
 
@@ -38,35 +44,96 @@ METHOD_TYPOS = {
 }
 
 
+def _make_realistic_typo(name: str, rng: random.Random, avoid: Set[str]) -> Optional[str]:
+    """Generate a plausible human typo (drop char, swap adjacent chars, duplicate char, or case flip)."""
+    if len(name) < 2:
+        return None
+    ops = []
+    # Drop one interior/end character (keep first char unless >= 3 chars)
+    start_idx = 1 if len(name) >= 3 else 0
+    for i in range(start_idx, len(name)):
+        cand = name[:i] + name[i + 1 :]
+        if cand and cand.isidentifier() and cand not in avoid and cand != name:
+            ops.append(cand)
+    # Swap two adjacent distinct characters
+    for i in range(len(name) - 1):
+        if name[i] != name[i + 1]:
+            cand = name[:i] + name[i + 1] + name[i] + name[i + 2 :]
+            if cand.isidentifier() and cand not in avoid and cand != name:
+                ops.append(cand)
+    # Duplicate one character
+    for i in range(len(name)):
+        cand = name[:i] + name[i] + name[i:]
+        if cand.isidentifier() and cand not in avoid and cand != name:
+            ops.append(cand)
+    # Flip casing of one alphabetic character
+    for i, ch in enumerate(name):
+        if ch.isalpha():
+            flipped = ch.upper() if ch.islower() else ch.lower()
+            cand = name[:i] + flipped + name[i + 1 :]
+            if cand.isidentifier() and cand not in avoid and cand != name:
+                ops.append(cand)
+    if not ops:
+        return None
+    return rng.choice(ops)
+
+
+def _annotation_node_ids(tree: ast.AST) -> Set[int]:
+    """Collect AST node ids inside type annotations so mutations never target type hints."""
+    ids: Set[int] = set()
+    for node in ast.walk(tree):
+        ann = None
+        if isinstance(node, ast.arg) and node.annotation is not None:
+            ann = node.annotation
+        elif isinstance(node, ast.AnnAssign) and node.annotation is not None:
+            ann = node.annotation
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.returns is not None:
+            ann = node.returns
+        if ann is not None:
+            for sub in ast.walk(ann):
+                ids.add(id(sub))
+    return ids
+
+
 def _mutate_name_error(code: str, rng: random.Random) -> Optional[str]:
-    """Misspell one loaded local/variable name inside the script."""
+    """Introduce a realistic typo in one loaded local/variable name."""
     try:
         tree = ast.parse(code)
     except SyntaxError:
         return None
     builtins_skip = set(dir(__builtins__)) if isinstance(__builtins__, dict) else set(dir(__builtins__))
-    assigned = set()
-    candidates = []
+    assigned: Set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             assigned.add(node.id)
         elif isinstance(node, ast.arg):
             assigned.add(node.arg)
+    avoid = assigned | builtins_skip
+    ann_ids = _annotation_node_ids(tree)
+    candidates = []
     for node in ast.walk(tree):
+        if id(node) in ann_ids:
+            continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            if node.id in assigned and node.id not in builtins_skip and len(node.id) >= 2:
+            if node.id in assigned and node.id not in builtins_skip and len(node.id) >= 3:
                 if hasattr(node, "lineno") and hasattr(node, "col_offset"):
                     candidates.append((node.lineno, node.col_offset, node.id))
     if not candidates:
         return None
-    lineno, col, ident = rng.choice(candidates)
+    rng.shuffle(candidates)
     lines = code.splitlines(keepends=True)
-    line = lines[lineno - 1]
-    if line[col : col + len(ident)] != ident:
-        return None
-    lines[lineno - 1] = line[:col] + f"{ident}_val" + line[col + len(ident) :]
-    mutated = "".join(lines)
-    return mutated if mutated != code else None
+    for lineno, col, ident in candidates:
+        line = lines[lineno - 1]
+        if line[col : col + len(ident)] != ident:
+            continue
+        typo = _make_realistic_typo(ident, rng, avoid)
+        if typo is None:
+            continue
+        lines[lineno - 1] = line[:col] + typo + line[col + len(ident) :]
+        mutated = "".join(lines)
+        if mutated != code:
+            return mutated
+    return None
 
 
 def _mutate_zero_division(code: str, rng: random.Random) -> Optional[str]:
@@ -106,25 +173,111 @@ def _mutate_attribute_error(code: str, rng: random.Random) -> Optional[str]:
 
 
 def _mutate_index_error(code: str, rng: random.Random) -> Optional[str]:
-    """Replace an integer subscript index with an out-of-range index."""
-    matches = list(re.finditer(r"(\[)(\s*[0-9]+\s*)(\])", code))
-    if not matches:
+    """Shift an integer or variable subscript index out of bounds (skipping type annotations and dict keys)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
         return None
-    m = rng.choice(matches)
-    return code[: m.start(2)] + "999" + code[m.end(2) :]
+    ann_ids = _annotation_node_ids(tree)
+    candidates = []
+    for node in ast.walk(tree):
+        if id(node) in ann_ids or not isinstance(node, ast.Subscript):
+            continue
+        if not isinstance(node.ctx, ast.Load):
+            continue
+        sl = node.slice
+        if isinstance(sl, ast.Slice):
+            continue
+        if isinstance(sl, ast.Constant) and isinstance(sl.value, str):
+            continue
+        if (
+            hasattr(sl, "lineno")
+            and hasattr(sl, "end_lineno")
+            and sl.lineno == sl.end_lineno
+            and hasattr(sl, "col_offset")
+            and hasattr(sl, "end_col_offset")
+        ):
+            candidates.append(sl)
+    if not candidates:
+        return None
+    rng.shuffle(candidates)
+    lines = code.splitlines(keepends=True)
+    for sl in candidates:
+        line = lines[sl.lineno - 1]
+        orig = line[sl.col_offset : sl.end_col_offset]
+        if isinstance(sl, ast.Constant) and isinstance(sl.value, int) and not isinstance(sl.value, bool):
+            repl = str(abs(sl.value) + 10)
+        elif isinstance(sl, ast.UnaryOp) and isinstance(sl.op, ast.USub):
+            repl = "10"
+        elif isinstance(sl, ast.Name):
+            repl = f"{orig} + 10"
+        else:
+            continue
+        if repl == orig:
+            continue
+        new_line = line[: sl.col_offset] + repl + line[sl.end_col_offset :]
+        out = "".join(lines[: sl.lineno - 1] + [new_line] + lines[sl.lineno :])
+        if out != code:
+            return out
+    return None
 
 
 def _mutate_key_error(code: str, rng: random.Random) -> Optional[str]:
-    """Corrupt a string literal dictionary subscript key."""
-    matches = list(re.finditer(r'(\[)(["\'])([A-Za-z0-9_ -]+)\2(\])', code))
-    if not matches:
+    """Introduce a realistic typo in a string-literal dictionary subscript key."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
         return None
-    m = rng.choice(matches)
-    return code[: m.start(3)] + m.group(3) + "_missing" + code[m.end(3) :]
+    ann_ids = _annotation_node_ids(tree)
+    candidates = []
+    for node in ast.walk(tree):
+        if id(node) in ann_ids or not isinstance(node, ast.Subscript):
+            continue
+        if not isinstance(node.ctx, ast.Load):
+            continue
+        sl = node.slice
+        if (
+            isinstance(sl, ast.Constant)
+            and isinstance(sl.value, str)
+            and len(sl.value) >= 2
+            and hasattr(sl, "lineno")
+            and hasattr(sl, "end_lineno")
+            and sl.lineno == sl.end_lineno
+            and hasattr(sl, "col_offset")
+            and hasattr(sl, "end_col_offset")
+        ):
+            candidates.append(sl)
+    if not candidates:
+        return None
+    rng.shuffle(candidates)
+    lines = code.splitlines(keepends=True)
+    for sl in candidates:
+        line = lines[sl.lineno - 1]
+        raw_lit = line[sl.col_offset : sl.end_col_offset]
+        if len(raw_lit) < 4 or raw_lit[0] not in ("'", '"'):
+            continue
+        quote = raw_lit[0]
+        key_text = sl.value
+        # Realistic key typo: drop last char, swap adjacent chars, or flip case of first char
+        typo = None
+        if len(key_text) >= 3:
+            i = rng.randrange(0, len(key_text) - 1)
+            swapped = key_text[:i] + key_text[i + 1] + key_text[i] + key_text[i + 2 :]
+            typo = swapped if swapped != key_text else key_text[:-1]
+        else:
+            typo = key_text[:-1]
+        if not typo or typo == key_text:
+            continue
+        new_lit = f"{quote}{typo}{quote}"
+        new_line = line[: sl.col_offset] + new_lit + line[sl.end_col_offset :]
+        out = "".join(lines[: sl.lineno - 1] + [new_line] + lines[sl.lineno :])
+        if out != code:
+            return out
+    return None
 
 
 def _mutate_type_error(code: str, rng: random.Random) -> Optional[str]:
-    """Drop one argument from a multi-argument function call or add a string to a numeric literal."""
+    """Drop one argument from a multi-argument function call."""
     try:
         tree = ast.parse(code)
     except SyntaxError:
@@ -204,8 +357,8 @@ EXPECTED_EXCEPTIONS = {
 
 def synthesize_smoke_call(code: str) -> Optional[str]:
     """
-    If `code` defines a function with no top-level execution, append a simple deterministic
-    call with safe dummy values so we can test execution and capture real runtime errors.
+    If `code` defines a single function with no top-level execution, append a simple
+    deterministic call with safe dummy values to test execution and capture real errors.
     """
     try:
         tree = ast.parse(code)
@@ -248,12 +401,14 @@ def inject_and_capture(
     *,
     rng: random.Random,
     preferred_types: Optional[List[str]] = None,
+    allowed_types: Optional[Set[str]] = None,
     timeout: float = 2.0,
     no_traceback_prob: float = 0.20,
 ) -> Optional[DebugExample]:
     """
-    Verify `code` is safe and runs cleanly (exit 0), inject a bug, run the buggy code in
-    isolation, confirm it crashes with the expected exception, and return a DebugExample.
+    Verify `code` is safe and runs cleanly (exit 0), inject a bug from `allowed_types`
+    (respecting caller per-type caps), execute in isolation, confirm expected exception,
+    and return a DebugExample.
     """
     safe, _ = is_safe_python_snippet(code)
     if not safe:
@@ -263,12 +418,13 @@ def inject_and_capture(
     if not runnable:
         return None
 
-    # Original must succeed cleanly with exit code 0 before injecting any bug.
     orig_res = run_python_isolated(runnable, timeout=timeout, check_ast_safe=True)
     if orig_res.returncode != 0 or orig_res.timed_out:
         return None
 
-    mutators = list(MUTATORS)
+    mutators = [m for m in MUTATORS if allowed_types is None or m[0] in allowed_types]
+    if not mutators:
+        return None
     if preferred_types:
         order = {t: i for i, t in enumerate(preferred_types)}
         mutators.sort(key=lambda pair: (order.get(pair[0], len(order)), rng.random()))
@@ -279,8 +435,6 @@ def inject_and_capture(
         buggy = fn(runnable, rng)
         if not buggy or buggy == runnable:
             continue
-        # Syntax/Indentation errors won't pass ast.parse, so skip AST safety screen ONLY for
-        # those two mutations derived directly from an already AST-verified safe runnable script.
         check_safe = bug_type not in ("syntax_error", "indentation_error")
         res = run_python_isolated(buggy, timeout=timeout, check_ast_safe=check_safe)
         if res.returncode == 0 or res.timed_out or not res.stderr.strip():

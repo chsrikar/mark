@@ -298,24 +298,30 @@ def run_ruff_check(
     code: str,
     *,
     select: str = "E,F,W,B,SIM,C4,UP",
+    ignore: str = "W292,E501",
     timeout: float = 5.0,
 ) -> List[dict]:
     """Run ruff over Python source via stdin and return structured findings."""
     ruff_bin = _find_ruff_bin()
     if not ruff_bin:
         raise RuntimeError("ruff executable not found. Install with: pip install ruff")
+    # Ensure a trailing newline so stripped snippets never trigger spurious W292.
+    source = code.rstrip("\r\n") + "\n"
+    cmd = [
+        ruff_bin, "check",
+        "--output-format=json",
+        "--select", select,
+        "--no-cache",
+        "--stdin-filename=snippet.py",
+    ]
+    if ignore:
+        cmd.extend(["--ignore", ignore])
+    cmd.append("-")
     with tempfile.TemporaryDirectory(prefix="mark_ruff_") as tmp_dir:
         env = _scrubbed_env(tmp_dir)
         proc = subprocess.run(
-            [
-                ruff_bin, "check",
-                "--output-format=json",
-                "--select", select,
-                "--no-cache",
-                "--stdin-filename=snippet.py",
-                "-",
-            ],
-            input=code,
+            cmd,
+            input=source,
             cwd=tmp_dir,
             env=env,
             capture_output=True,
